@@ -80,5 +80,9 @@ class RadioManager:
 
     def stop(self):
         self.stop_event.set()
+        try:
+            self.radio.set_ptt(False)
+        except Exception as e:
+            print(e)
         self.radio.disconnect()
         self.radio.stop_service()

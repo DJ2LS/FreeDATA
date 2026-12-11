@@ -172,6 +172,11 @@ class SM:
         """
         self.log.warning("stopping modem....")
         try:
+            if getattr(self.ctx, "radio_manager", None):
+                self.ctx.radio_manager.set_ptt(False)
+        except Exception as e:
+            self.log.warning("could not unkey radio while stopping modem", e=e)
+        try:
             if self.ctx.rf_modem and hasattr(self.ctx, "modem_service"):
                 self.ctx.rf_modem.stop_modem()
                 self.ctx.rf_modem = None
