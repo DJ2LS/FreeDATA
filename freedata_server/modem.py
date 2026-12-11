@@ -376,37 +376,40 @@ class RF:
             audio_48k (numpy.ndarray): The 48kHz audio data to enqueue.
         """
         self.enqueuing_audio = True
-        if not self.ctx.state_manager.isTransmitting():
-            self.ctx.state_manager.setTransmitting(True)
-        if self.ctx.radio_manager:
-            self.ctx.radio_manager.set_ptt(True)
-        else:
-            self.log.warning("Radio manager not yet initialized...should happen soon, some errors might occur")  #
+        try:
+            if not self.ctx.state_manager.isTransmitting():
+                self.ctx.state_manager.setTransmitting(True)
+            if self.ctx.radio_manager:
+                self.ctx.radio_manager.set_ptt(True)
+            else:
+                self.log.warning("Radio manager not yet initialized...should happen soon, some errors might occur")  #
 
-        self.ctx.event_manager.send_ptt_change(True)
+            self.ctx.event_manager.send_ptt_change(True)
 
-        # slice audio data to needed blocklength
-        if self.ctx.TESTMODE:
-            block_size = 2400
-        else:
-            block_size = self.sd_output_stream.blocksize
+            # slice audio data to needed blocklength
+            if self.ctx.TESTMODE:
+                block_size = 2400
+            else:
+                block_size = self.sd_output_stream.blocksize
 
-        pad_length = -len(audio_48k) % block_size
-        padded_data = np.pad(audio_48k, (0, pad_length), mode="constant")
-        sliced_audio_data = padded_data.reshape(-1, block_size)
-        # add each block to audio out queue
-        for block in sliced_audio_data:
-            self.audio_out_queue.put(block)
+            pad_length = -len(audio_48k) % block_size
+            padded_data = np.pad(audio_48k, (0, pad_length), mode="constant")
+            sliced_audio_data = padded_data.reshape(-1, block_size)
+            # add each block to audio out queue
+            for block in sliced_audio_data:
+                self.audio_out_queue.put(block)
 
-        self.enqueuing_audio = False
-        self.ctx.state_manager.transmitting_event.wait()
+            self.enqueuing_audio = False
+            self.ctx.state_manager.transmitting_event.wait()
+        finally:
+            self.enqueuing_audio = False
+            # Always attempt to unkey, even if enqueueing or waiting failed.
+            if self.ctx.radio_manager:
+                self.ctx.radio_manager.set_ptt(False)
+            else:
+                self.log.warning("Radio manager not yet initialized...should happen soon, some errors might occur")  #
 
-        if self.ctx.radio_manager:
-            self.ctx.radio_manager.set_ptt(False)
-        else:
-            self.log.warning("Radio manager not yet initialized...should happen soon, some errors might occur")  #
-
-        self.ctx.event_manager.send_ptt_change(False)
+            self.ctx.event_manager.send_ptt_change(False)
 
         return
 

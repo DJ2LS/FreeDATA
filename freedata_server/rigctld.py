@@ -135,6 +135,11 @@ class radio:
         radio status, resets radio parameters, and closes the socket
         connection.
         """
+        # Always try to leave the radio in RX before closing the socket.
+        try:
+            self.set_ptt(False)
+        except Exception as err:
+            self.log.warning(f"[RIGCTLD] Error during final PTT off: {err}")
         self.shutdown = True
         self.connected = False
         if self.connection:
@@ -237,13 +242,45 @@ class radio:
 
         return command
 
+    def _reconnect_for_ptt_off(self):
+        """Attempts a single quick reconnect so a pending unkey can be sent.
+
+        The regular connect() loop can take minutes; for an unkey we only need
+        one short attempt, because leaving the radio keyed is worse than
+        reporting the radio as disconnected.
+        """
+        if self.shutdown:
+            return False
+        try:
+            if self.connection:
+                try:
+                    self.connection.close()
+                except OSError:
+                    pass
+            self.connection = socket.create_connection((self.hostname, self.port), timeout=self.timeout)
+            self.connection.settimeout(self.timeout)
+            self.connected = True
+            self.ctx.state_manager.set_radio("radio_status", True)
+            self.log.info(f"[RIGCTLD] Reconnected to {self.hostname}:{self.port} to send PTT off")
+            return True
+        except Exception as err:
+            self.connected = False
+            self.connection = None
+            self.ctx.state_manager.set_radio("radio_status", False)
+            self.log.warning(f"[RIGCTLD] Could not reconnect to send PTT off: {err}")
+            return False
+
     def set_ptt(self, state):
         if not self.connected:
-            return False
+            if state:
+                return False
+            # Never skip an unkey just because the connection dropped.
+            if not self._reconnect_for_ptt_off():
+                return False
         try:
             if state:
                 try:
-                    ptt_mode = int(PTTMode[self.ptt_mode])
+                    ptt_mode = PTTMode[self.ptt_mode]
                 except Exception:
                     self.log.warning("[RIGCTLD] Invalid or unset ptt_mode, falling back to TX (1)")
                     ptt_mode = PTTMode.TX
