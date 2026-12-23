@@ -88,7 +88,7 @@ const state = useStateStore(pinia);
             :data-bs-title="$t('navbar.frequency_help')"
             style="pointer-events: auto"
           >
-            {{ state.frequency / 1000 }} kHz
+            {{ state.frequency ? (state.frequency / 1000) : '---' }} kHz
           </button>
         </div>
 

@@ -64,8 +64,9 @@ class SM:
                     else:
                         self.ctx.socket_interface_manager = None
 
-                elif cmd in ["stop"] and self.ctx.rf_modem:
-                    self.stop_modem()
+                elif cmd in ["stop"]:
+                    if self.ctx.rf_modem:
+                        self.stop_modem()
                     self.stop_radio_manager()
                     if (
                         self.ctx.config_manager.config["SOCKET_INTERFACE"]["enable"]
@@ -222,6 +223,8 @@ class SM:
         This method initializes and starts the RadioManager, which handles
         communication with the radio.
         """
+        if getattr(self.ctx, "radio_manager", None) is not None:
+            self.stop_radio_manager()
         self.ctx.radio_manager = radio_manager.RadioManager(self.ctx)
 
     def stop_radio_manager(self):
@@ -231,7 +234,7 @@ class SM:
         resources. It handles potential AttributeErrors if the radio manager
         has not been initialized.
         """
-        if hasattr(self.ctx, "radio_manager"):
+        if getattr(self.ctx, "radio_manager", None) is not None:
             self.ctx.radio_manager.stop()
             self.ctx.radio_manager = None
 

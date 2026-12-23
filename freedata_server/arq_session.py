@@ -1,4 +1,5 @@
 import datetime
+import random
 import threading
 from freedata_server import data_frame_factory
 import structlog
@@ -52,6 +53,18 @@ class ARQSession:
         #    'slots': FREEDV_MODE_USED_SLOTS.qam16c2,
         # },
     }
+
+    # Retry backoff used by transmit_wait_and_retry. The first transmission
+    # always uses the caller's timeout unchanged, so normal timing and
+    # interoperability with older stations are unaffected. Only retries get
+    # an exponentially growing, randomised extra delay.
+    RETRY_BACKOFF_BASE = 0.5
+    RETRY_BACKOFF_CAP = 8.0
+
+    # Before a retransmission, give the half-duplex channel a bounded amount
+    # of time to go idle (our own PTT tail plus any codec2 signal we hear).
+    CHANNEL_IDLE_MAX_WAIT = 10.0
+    CHANNEL_IDLE_POLL_INTERVAL = 0.1
 
     def __init__(self, ctx, dxcall: str):
         """Initializes a new ARQ session.
@@ -193,6 +206,60 @@ class ARQSession:
         self.snr = snr
         self.frequency_offset = frequency_offset
 
+    def get_retry_delay(self, timeout, attempt):
+        """Returns the wait before retransmission number ``attempt``.
+
+        Attempt 0 is the initial transmission and must keep the caller's
+        timeout unchanged, so normal ARQ timing is not altered. Every retry
+        adds a randomised, exponentially growing delay. The added delay is
+        capped by ``RETRY_BACKOFF_CAP``; the caller additionally bounds the
+        result with its retry-time budget.
+
+        Args:
+            timeout (float): The base response timeout in seconds.
+            attempt (int): Zero-based retransmission counter.
+
+        Returns:
+            float: Seconds to wait before the next transmission.
+        """
+        if attempt <= 0:
+            return timeout
+
+        ceiling = min(self.RETRY_BACKOFF_CAP, self.RETRY_BACKOFF_BASE * (2 ** (attempt - 1)))
+        return timeout + random.uniform(0, ceiling)
+
+    def wait_for_channel_idle(self, max_wait=None):
+        """Waits, bounded, until the half-duplex channel is free again.
+
+        A retransmission must not key up while our own PTT tail is still
+        draining or while a codec2 signal is being received. The wait is
+        bounded so a permanently busy channel still lets the retry loop
+        reach its budget and fail cleanly instead of hanging the session.
+
+        Args:
+            max_wait (float, optional): Maximum seconds to wait. Defaults to
+                ``CHANNEL_IDLE_MAX_WAIT``.
+
+        Returns:
+            bool: True if the channel is idle (or a response arrived while
+            waiting), False if the wait timed out.
+        """
+        if max_wait is None:
+            max_wait = self.CHANNEL_IDLE_MAX_WAIT
+
+        deadline = time.monotonic() + max_wait
+        state_manager = self.ctx.state_manager
+
+        while time.monotonic() < deadline:
+            # A response may have arrived during the backoff wait.
+            if self.event_frame_received.is_set():
+                return True
+            if not state_manager.isTransmitting() and not state_manager.is_receiving_codec2_signal():
+                return True
+            time.sleep(self.CHANNEL_IDLE_POLL_INTERVAL)
+
+        return False
+
     def on_frame_received(self, frame):
         """Handles received frames based on the current session state.
 
@@ -200,13 +267,18 @@ class ARQSession:
         data handling based on the frame type and current session state.
         It logs received frame types and ignores unknown state transitions.
 
+        The retry event is only set for a transition that is valid in the
+        current state. An unexpected or duplicate frame must not cancel a
+        pending retry timer, otherwise the session can be left with no timer
+        armed and stall.
+
         Args:
             frame: The received frame.
         """
-        self.event_frame_received.set()
         self.log(f"Received {frame['frame_type']}")
         frame_type = frame["frame_type_int"]
         if self.state in self.STATE_TRANSITION and frame_type in self.STATE_TRANSITION[self.state]:
+            self.event_frame_received.set()
             action_name = self.STATE_TRANSITION[self.state][frame_type]
             received_data, type_byte = getattr(self, action_name)(frame)
 

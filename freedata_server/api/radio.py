@@ -93,6 +93,8 @@ async def post_radio(
         dict: The applied radio parameters.
     """
     radio_manager = ctx.radio_manager
+    if radio_manager is None:
+        api_abort("Radio manager not running", 503)
     if "radio_frequency" in new_params:
         radio_manager.set_frequency(new_params["radio_frequency"])
     if "radio_mode" in new_params:

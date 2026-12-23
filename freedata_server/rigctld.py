@@ -49,6 +49,7 @@ class radio:
         self.connection = None
         self.connected = False
         self.shutdown = False
+        self._connection_attempts = 0
         self.await_response = threading.Event()
         self.await_response.set()
 
@@ -81,52 +82,63 @@ class radio:
         if self.ctx.config_manager.config["RADIO"]["control"] not in ["rigctld", "rigctld_bundle"]:
             return
 
-        for attempt in range(1, self.max_connection_attempts + 1):
-            try:
-                self.log.info(
-                    f"[RIGCTLD] Connection attempt {attempt}/{self.max_connection_attempts} "
-                    f"to {self.hostname}:{self.port}"
-                )
-                self.connection = socket.create_connection((self.hostname, self.port), timeout=self.timeout)
-                self.connection.settimeout(self.timeout)
-                # allow rigctld to warm up
-                threading.Event().wait(2)
+        # Keep the attempt count across calls. get_parameters() calls connect()
+        # whenever the socket is down, so a local loop counter would restart at
+        # 1 on every poll and never reach restart_interval.
+        self._connection_attempts += 1
+        attempt = self._connection_attempts
 
-                # success path
-                self.connected = True
-                self.ctx.state_manager.set_radio("radio_status", True)
-                self.log.info(f"[RIGCTLD] Connected to rigctld at {self.hostname}:{self.port}")
+        try:
+            self.log.info(
+                f"[RIGCTLD] Connection attempt {attempt}/{self.max_connection_attempts} "
+                f"to {self.hostname}:{self.port}"
+            )
+            self.connection = socket.create_connection((self.hostname, self.port), timeout=self.timeout)
+            self.connection.settimeout(self.timeout)
+            # allow rigctld to warm up
+            threading.Event().wait(2)
 
-                self.check_vfo()
-                self.get_vfo()
+            self.connected = True
+            self.ctx.state_manager.set_radio("radio_status", True)
+            self.log.info(f"[RIGCTLD] Connected to rigctld at {self.hostname}:{self.port}")
+
+            self.check_vfo()
+            self.get_vfo()
+
+            if self.connected:
+                self._connection_attempts = 0
                 return
 
-            except Exception as err:
-                self.connected = False
-                self.ctx.state_manager.set_radio("radio_status", False)
-                self.log.warning(f"[RIGCTLD] Attempt {attempt} failed: {err}")
+            self.log.warning(f"[RIGCTLD] Attempt {attempt} failed: connection lost during VFO check")
 
-                # after every restart_interval failures, restart service
-                if (
-                    attempt % self.restart_interval == 0
-                    and attempt < self.max_connection_attempts
-                    and self.ctx.config_manager.config["RADIO"]["control"] in ["rigctld_bundle"]
-                ):
-                    self.log.info(f"[RIGCTLD] Reached {attempt} failures, restarting rigctld service.")
-                    try:
-                        self.stop_service()
-                        self.start_service()
-                    except Exception as svc_err:
-                        self.log.error(f"[RIGCTLD] Failed to restart rigctld service: {svc_err}")
-                    # give service a moment to start
-                    threading.Event().wait(5)
-                else:
-                    # brief pause before next attempt
-                    threading.Event().wait(1)
+        except Exception as err:
+            self.log.warning(f"[RIGCTLD] Attempt {attempt} failed: {err}")
 
-        # if still not connected after all attempts
-        if not self.connected:
+        self.connected = False
+        self.ctx.state_manager.set_radio("radio_status", False)
+
+        # after every restart_interval failures, restart service
+        if (
+            attempt % self.restart_interval == 0
+            and attempt < self.max_connection_attempts
+            and self.ctx.config_manager.config["RADIO"]["control"] in ["rigctld_bundle"]
+        ):
+            self.log.info(f"[RIGCTLD] Reached {attempt} failures, restarting rigctld service.")
+            try:
+                self.stop_service()
+                self.start_service()
+            except Exception as svc_err:
+                self.log.error(f"[RIGCTLD] Failed to restart rigctld service: {svc_err}")
+            # give service a moment to start
+            threading.Event().wait(5)
+        else:
+            # brief pause before next attempt
+            threading.Event().wait(1)
+
+        # reset after a complete retry cycle so a later reconnect can start again
+        if attempt >= self.max_connection_attempts:
             self.log.error(f"[RIGCTLD] Could not establish connection after {self.max_connection_attempts} attempts")
+            self._connection_attempts = 0
 
     def disconnect(self):
         """Disconnects from the rigctld server.
@@ -256,7 +268,8 @@ class radio:
             # Parameter-Update
             self.parameters["ptt"] = ptt_mode in (PTTMode.TX, PTTMode.TX_MIC, PTTMode.TX_DATA)
 
-            self.log.info(f"[RIGCTLD] Setting PTT: {ptt_mode.name} ({int(ptt_mode)})")
+            mode_name = ptt_mode.name if hasattr(ptt_mode, "name") else str(ptt_mode)
+            self.log.info(f"[RIGCTLD] Setting PTT: {mode_name} ({int(ptt_mode)})")
             return True
         except Exception as err:
             self.log.warning(f"[RIGCTLD] Error setting PTT: {err}")
@@ -706,7 +719,7 @@ class radio:
 
         # Handle custom arguments for rigctld
         # Custom args are split via ' ' so python doesn't add extranaeous quotes on windows
-        args += config_rigctld["arguments"].split(" ")
+        args += [arg for arg in config_rigctld["arguments"].split(" ") if arg]
         print("Hamlib args ==>" + str(args))
 
         return args
