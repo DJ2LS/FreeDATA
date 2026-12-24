@@ -44,6 +44,12 @@
 #
 #
 # Changelog:
+# 2.11:	24 Dec 2026
+#	Lock codec2 to version 1.3.0, newer versions are not compatible
+#	Install FreeDATA in editable mode (pip install -e) so the server
+#	uses the codec2 library we build here
+#	Remove the bundled codec2 library after a successful build
+#
 # 2.10:	24 Jul 2026
 #	Remove python3-pyaudio (unused dependency, FreeDATA uses sounddevice)
 #
@@ -143,6 +149,9 @@ then
 else
 	hamlibver="4.6.5"
 fi
+
+# Version (git tag) of codec2 to use
+codec2ver="1.3.0"
 
 osname=`grep -E '^(NAME)=' /etc/os-release | cut -d\" -f2`
 osversion=`grep -E '^(VERSION_ID)=' /etc/os-release | cut -d\" -f2`
@@ -368,7 +377,7 @@ fi
 echo "*************************************************************************"
 echo "Installing required Python programs into the virtual environment"
 echo "*************************************************************************"
-python -m pip install .
+python -m pip install -e .
 
 echo "*************************************************************************"
 echo "Changing into the server directory"
@@ -384,9 +393,9 @@ then
 fi
 
 echo "*************************************************************************"
-echo "Downloading the latest codec library"
+echo "Downloading codec2 version" $codec2ver
 echo "*************************************************************************"
-git clone https://github.com/drowe67/codec2.git
+git clone --depth 1 -b $codec2ver https://github.com/drowe67/codec2.git
 
 echo "*************************************************************************"
 echo "Changing into the codec2 library directory"
@@ -411,11 +420,15 @@ echo "*************************************************************************"
 cmake ..
 make -j4
 
-if [ ! -f "src/libcodec2.so.1.2" ];
+if [ ! -f "src/libcodec2.so.${codec2ver%.*}" ];
 then
 	echo "Something went wrong.  Codec2 software not built."
 	exit 1
 fi
+
+# FreeDATA searches all of freedata_server/lib, so remove the old library
+# to make sure the one we just built is used
+rm -rf ../../codec2.old
 
 echo "*************************************************************************"
 echo "Building the FreeDATA GUI frontend"
