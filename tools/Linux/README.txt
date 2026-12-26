@@ -22,6 +22,12 @@ bash install-freedata-linux.sh
 or to install from the develop FreeDATA branch, run:
 bash install-freedata-linux.sh develop
 
+Note: The install script builds Codec2 from source and is locked to version
+1.3.0, the final legacy release.  Codec2 2.0.0 and later remove the legacy
+FreeDV modes and no longer build the HF data modes that FreeDATA needs by
+default, so newer versions are not compatible with this script.  Please do not
+change the "codec2ver" setting in the install script.
+
 
 To run the FreeDATA software:
 

@@ -22,6 +22,12 @@
 #
 #
 # Changelog:
+# 2.5:	24 Dec 2026
+#	Lock codec2 to version 1.3.0, newer versions are not compatible
+#	Install FreeDATA in editable mode (pip install -e) so the server
+#	uses the codec2 library we build here
+#	Remove the bundled codec2 library after a successful build
+#
 # 2.4:	29 Jan 2025 (hb9hbo)
 #	OS version handling and further macports refinement
 #
@@ -90,6 +96,8 @@ case $1 in
    ;;
 esac
 
+# Version (git tag) of codec2 to use
+codec2ver="1.3.0"
 
 
 
@@ -442,6 +450,7 @@ if [ $pkgmgr == "homebrew" ];
 then
 	CFLAGS="-I/opt/homebrew/include" LDFLAGS="-L/opt/homebrew/lib" pip3 install --upgrade -r requirements.txt
 fi
+pip3 install -e .
 
 
 echo "*************************************************************************"
@@ -459,9 +468,9 @@ then
 fi
 
 echo "*************************************************************************"
-echo "Downloading the latest codec library"
+echo "Downloading codec2 version" $codec2ver
 echo "*************************************************************************"
-git clone https://github.com/drowe67/codec2.git
+git clone --depth 1 -b $codec2ver https://github.com/drowe67/codec2.git
 
 
 echo "*************************************************************************"
@@ -487,11 +496,15 @@ echo "*************************************************************************"
 cmake ..
 make -j $ncpu
 
-if [ ! -f "src/libcodec2.1.2.dylib" ];
+if [ ! -f "src/libcodec2.${codec2ver%.*}.dylib" ];
 then
 	echo "Something went wrong.  Codec2 software not built."
 	exit 1
 fi
+
+# FreeDATA searches all of freedata_server/lib, so remove the old library
+# to make sure the one we just built is used
+rm -rf ../../codec2.old
 
 echo "*************************************************************************"
 echo "Building the FreeDATA GUI frontend"
