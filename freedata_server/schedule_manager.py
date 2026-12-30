@@ -199,19 +199,19 @@ class ScheduleManager:
             # set an IRS session to RESUME for being ready getting the data again
             if session.is_IRS and session.last_state_change_timestamp + 90 < time.time():
                 try:
+                    # Delete completed sessions instead of keeping them in RESUME.
+                    # The check has to happen before the state change, otherwise an
+                    # ENDED session is turned into RESUME and never cleaned up.
+                    if session.state in [session.state_enum.ENDED]:
+                        session_to_be_deleted.add(session)
                     # if session state is already RESUME, don't set it again for avoiding a flooded cli
-                    if session.state not in [session.state_enum.RESUME]:
+                    elif session.state not in [session.state_enum.RESUME]:
                         self.log.info(
                             f"[SCHEDULE] [ARQ={session_id}] Setting state to",
                             old_state=session.state,
                             state=IRS_State.RESUME,
                         )
-                        session.state = session.set_state(session.state_enum.RESUME)
-                        session.state = session.state_enum.RESUME
-
-                    # if session is received successfully, indiciated by ENDED state, delete it
-                    if session.state in [session.state_enum.ENDED]:
-                        session_to_be_deleted.add(session)
+                        session.set_state(session.state_enum.RESUME)
 
                 except Exception as e:
                     self.log.warning("[SCHEDULE] error setting ARQ state", error=e)

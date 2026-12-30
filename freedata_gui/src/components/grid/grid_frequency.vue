@@ -13,6 +13,6 @@ const state = useStateStore(pinia);
     data-bs-toggle="offcanvas"
     data-bs-target="#offcanvasFrequency"
   >
-    {{ state.frequency / 1000 }} kHz
+    {{ state.frequency ? (state.frequency / 1000) : '---' }} kHz
   </a>
 </template>

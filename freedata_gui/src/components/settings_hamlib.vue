@@ -106,8 +106,6 @@ const settings = ref({
     </label>
   </div>
 
-  <hr class="m-2">
-
   <!-- Conditional Section for Rigctld Bundle -->
   <div :class="settings.remote.RADIO.control == 'rigctld_bundle' ? '' : 'd-none'">
     <!-- Radio Model -->

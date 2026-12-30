@@ -50,6 +50,15 @@ class ARQSessionISS(arq_session.ARQSession):
     RETRIES_DATA = 25
     RETRIES_STOP = 5
 
+    # Maximum wall-clock budget for each retry phase. These are deliberately
+    # below the matching ARQSessionIRS waits (55 s for open/info/stop, 90 s for
+    # data) so the IRS cannot tear the session down while the ISS is still
+    # retrying the previous frame. Backoff delays are clipped to this budget.
+    RETRY_BUDGET_CONNECT = 20.0
+    RETRY_BUDGET_INFO = 40.0
+    RETRY_BUDGET_DATA = 80.0
+    RETRY_BUDGET_STOP = 20.0
+
     # DJ2LS: 3 seconds seems to be too small for radios with a too slow PTT toggle time
     # DJ2LS: 3.5 seconds is working well WITHOUT a channel busy detection delay
     TIMEOUT_CHANNEL_BUSY = 0
@@ -161,11 +170,16 @@ class ARQSessionISS(arq_session.ARQSession):
                 # Return False if all possible session IDs are exhausted
                 return False
 
-    def transmit_wait_and_retry(self, frame_or_burst, timeout, retries, mode, isARQBurst=False):
+    def transmit_wait_and_retry(self, frame_or_burst, timeout, retries, mode, isARQBurst=False, budget=None):
         """Transmits a frame or burst, waits for a response, and retries if necessary.
 
         This method transmits the given frame or burst of frames, waits for a
         response event, and retries the transmission if a timeout occurs.
+        Retries use a randomised exponential backoff and first wait for the
+        half-duplex channel to go idle, so two stations that time out at the
+        same moment do not keep transmitting on top of each other. The first
+        transmission is unchanged. The whole phase is capped by ``budget``
+        so the ISS cannot outlive the IRS wait for that phase.
         It handles retries up to the specified limit and implements a fallback
         mechanism for ARQ bursts by switching to a lower speed level if
         necessary.
@@ -176,21 +190,58 @@ class ARQSessionISS(arq_session.ARQSession):
             retries (int): The maximum number of retries.
             mode: The FreeDV mode to use for transmission.
             isARQBurst (bool, optional): True if transmitting an ARQ burst, False otherwise. Defaults to False.
+            budget (float, optional): Maximum wall-clock seconds for the whole
+                retry phase. Defaults to ``timeout * retries``, preserving the
+                previous worst-case duration.
         """
+        if isinstance(frame_or_burst, list):
+            burst = frame_or_burst
+        else:
+            burst = [frame_or_burst]
+
+        if budget is None:
+            budget = timeout * retries
+        deadline = time.monotonic() + budget
+
+        attempt = 0
         while retries > 0 and self.state not in [ISS_State.ABORTED, ISS_State.ABORTING]:
-            self.event_frame_received = threading.Event()
-            if isinstance(frame_or_burst, list):
-                burst = frame_or_burst
-            else:
-                burst = [frame_or_burst]
+            self.event_frame_received.clear()
+
+            if attempt > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.log("Retry budget exhausted!", isWarning=True)
+                    break
+                delay = min(self.get_retry_delay(timeout, attempt), remaining)
+                self.log(f"Backing off {delay:.2f} seconds before retry {attempt}...")
+                if self.event_frame_received.wait(delay):
+                    return
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self.log("Retry budget exhausted!", isWarning=True)
+                    break
+                if not self.wait_for_channel_idle(max_wait=min(self.CHANNEL_IDLE_MAX_WAIT, remaining)):
+                    self.log("Channel still busy, retransmitting anyway", isWarning=True)
+                if self.event_frame_received.is_set():
+                    return
+                self.event_frame_received.clear()
+
             for f in burst:
                 self.transmit_frame(f, mode)
             self.event_frame_received.clear()
-            self.log(f"Waiting {timeout} seconds...")
-            if self.event_frame_received.wait(timeout):
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.log("Retry budget exhausted!", isWarning=True)
+                break
+            wait_timeout = min(timeout, remaining)
+            self.log(f"Waiting {wait_timeout} seconds...")
+            if self.event_frame_received.wait(wait_timeout):
                 return
             self.log("Timeout!")
             retries = retries - 1
+            attempt = attempt + 1
 
             # TODO TEMPORARY TEST FOR SENDING IN LOWER SPEED LEVEL IF WE HAVE TWO FAILED TRANSMISSIONS!!!
             if (
@@ -212,7 +263,7 @@ class ARQSessionISS(arq_session.ARQSession):
         self.set_state(ISS_State.FAILED)
         self.transmission_failed()
 
-    def launch_twr(self, frame_or_burst, timeout, retries, mode, isARQBurst=False):
+    def launch_twr(self, frame_or_burst, timeout, retries, mode, isARQBurst=False, budget=None):
         """Launches the transmit_wait_and_retry method in a separate thread.
 
         Creates and starts a daemon thread to execute the transmit_wait_and_retry
@@ -225,10 +276,11 @@ class ARQSessionISS(arq_session.ARQSession):
             retries (int): The number of transmission retries to attempt.
             mode: The FreeDV mode to use for transmission.
             isARQBurst (bool, optional): True if the transmission is an ARQ burst, False otherwise. Defaults to False.
+            budget (float, optional): Maximum wall-clock seconds for the retry phase.
         """
         twr = threading.Thread(
             target=self.transmit_wait_and_retry,
-            args=[frame_or_burst, timeout, retries, mode, isARQBurst],
+            args=[frame_or_burst, timeout, retries, mode, isARQBurst, budget],
             daemon=True,
         )
         twr.start()
@@ -251,6 +303,7 @@ class ARQSessionISS(arq_session.ARQSession):
             self.TIMEOUT_CONNECT_ACK,
             self.RETRIES_CONNECT,
             mode=FREEDV_MODE.signalling,
+            budget=self.RETRY_BUDGET_CONNECT,
         )
         self.set_state(ISS_State.OPEN_SENT)
 
@@ -317,7 +370,13 @@ class ARQSessionISS(arq_session.ARQSession):
             self.id, self.total_length, self.data_crc, self.snr, self.type_byte
         )
 
-        self.launch_twr(info_frame, self.TIMEOUT_CONNECT_ACK, self.RETRIES_INFO, mode=FREEDV_MODE.signalling)
+        self.launch_twr(
+            info_frame,
+            self.TIMEOUT_CONNECT_ACK,
+            self.RETRIES_INFO,
+            mode=FREEDV_MODE.signalling,
+            budget=self.RETRY_BUDGET_INFO,
+        )
         self.set_state(ISS_State.INFO_SENT)
 
         return None, None
@@ -401,7 +460,14 @@ class ARQSessionISS(arq_session.ARQSession):
                 self.speed_level,
             )
             burst.append(data_frame)
-        self.launch_twr(burst, self.TIMEOUT_TRANSFER, self.RETRIES_DATA, mode="auto", isARQBurst=True)
+        self.launch_twr(
+            burst,
+            self.TIMEOUT_TRANSFER,
+            self.RETRIES_DATA,
+            mode="auto",
+            isARQBurst=True,
+            budget=self.RETRY_BUDGET_DATA,
+        )
         self.set_state(ISS_State.BURST_SENT)
         return None, None
 
@@ -525,7 +591,13 @@ class ARQSessionISS(arq_session.ARQSession):
         for transmission and retries.
         """
         stop_frame = self.frame_factory.build_arq_stop(self.id)
-        self.launch_twr(stop_frame, self.TIMEOUT_STOP_ACK, self.RETRIES_STOP, mode=FREEDV_MODE.signalling)
+        self.launch_twr(
+            stop_frame,
+            self.TIMEOUT_STOP_ACK,
+            self.RETRIES_STOP,
+            mode=FREEDV_MODE.signalling,
+            budget=self.RETRY_BUDGET_STOP,
+        )
 
     def transmission_aborted(self, irs_frame=None):
         """Handles the abortion of the transmission.

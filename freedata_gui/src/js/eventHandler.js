@@ -290,7 +290,17 @@ export function eventDispatcher(data) {
             return;
 
           case "INFO_SENT":
-            console.info("state INFO_SENT needs to be implemented");
+            message = `
+              <div>
+                <strong>${i18next.t("popups.openingtransmissionwith")}:</strong>
+                <span class="badge bg-info text-dark">${data["arq-transfer-outbound"].dxcall}</span>
+                <div class="mt-2">
+                  <span class="badge bg-secondary">${i18next.t("popups.sessionid")}: ${data["arq-transfer-outbound"].session_id}</span>
+                  <span class="badge bg-warning text-dark">${i18next.t("popups.totalbytes")}: ${data["arq-transfer-outbound"].total_bytes}</span>
+                </div>
+              </div>
+            `;
+            displayToast("info", "bi-check-circle", message, 5000);
             return;
 
           case "BURST_SENT":
